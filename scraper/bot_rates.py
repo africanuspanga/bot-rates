@@ -6,6 +6,7 @@ Usage:
   python scraper/bot_rates.py backfill [--from YYYY] [--to YYYY]
 
 Storage: data/history/<year>.json  ->  {"YYYY-MM-DD": {"USD": [buy, sell, mean], ...}, ...}
+         data/next.json            ->  rates BOT has posted ahead of their date (see resolve())
 Standard library only, so it runs on any GitHub Actions runner without installs.
 """
 import argparse
@@ -24,6 +25,7 @@ BASE = "https://www.bot.go.tz"
 TODAY_URL = f"{BASE}/ExchangeRate/excRates?lang=en"
 HISTORY_URL = f"{BASE}/ExchangeRate/previous_rates"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "history"
+NEXT_FILE = DATA_DIR.parent / "next.json"
 FIRST_YEAR = 1999
 UA = "Mozilla/5.0 (compatible; BOT-Rates-Mirror/1.0; daily fetch of public BOT rates)"
 
@@ -155,6 +157,47 @@ def drop_bad_rows(rates):
     return {d: c for d, c in rates.items() if c}
 
 
+def same_rates(a, b):
+    """True when two days carry the same posting (compared on the currencies both have)."""
+    both = a.keys() & b.keys()
+    return bool(both) and all(a[c] == b[c] for c in both)
+
+
+def last_posted(archive):
+    """Latest date whose own rates are in BOT's archive, or None.
+
+    Until BOT posts a date, the archive repeats the previous trading day's row for it. So a date is
+    posted once its row differs from the weekday before it."""
+    for day in sorted(archive, reverse=True):
+        before = dt.date.fromisoformat(day) - dt.timedelta(days=1)
+        while before.weekday() > 4:
+            before -= dt.timedelta(days=1)
+        prev = archive.get(before.isoformat())
+        if prev and not same_rates(archive[day], prev):
+            return day
+    return None
+
+
+def resolve(day, page, archive, stored):
+    """Decide which rates belong to `day`. Returns (rates to save by date, next rates or None).
+
+    BOT's today page always shows the current date, but in the evening it switches to the next
+    trading day's rates without changing that date. BOT's archive posts the date's own rates at the
+    same moment. So: before the archive has posted `day`, the page is that day's rate; afterwards
+    the archive is, and a page that differs from it is the next rate.
+
+    page: today page's rates; archive: {date: rates}; stored: rates already saved for `day`, if any."""
+    posted = last_posted(archive)
+    settled = {d: r for d, r in archive.items() if posted and d <= posted}  # later rows are only repeats
+    if posted == day:
+        current = archive[day]
+    elif stored and not same_rates(stored, page):
+        current = stored  # the page moved on after we had already read today's rates
+    else:
+        current = page
+    return {**settled, day: current}, (None if same_rates(page, current) else page)
+
+
 def load_year(year):
     p = DATA_DIR / f"{year}.json"
     return json.loads(p.read_text()) if p.exists() else {}
@@ -182,17 +225,18 @@ def save(rates):
 
 def cmd_daily(_args):
     opener = make_opener()
-    today_rates = fetch_today(opener)
-    end = dt.date.today()
-    recent = fetch_range(opener, end - dt.timedelta(days=14), end)
-    merged = {**recent, **today_rates}  # today's page wins for its date
-    changed = save(merged)
-    latest = max(merged)
-    meta = DATA_DIR.parent / "meta.json"
-    meta.write_text(json.dumps({"last_checked": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                "latest_bot_date": latest, "source": TODAY_URL}, indent=1) + "\n")
-    print(f"Latest BOT trade date: {latest} ({len(merged[latest])} currencies, "
-          f"USD mean {merged[latest]['USD'][2]}). Updated dates: {changed or 'none'}")
+    (day, page), = fetch_today(opener).items()
+    end = dt.date.fromisoformat(day)
+    archive = fetch_range(opener, end - dt.timedelta(days=14), end)
+    rates, upcoming = resolve(day, page, archive, load_year(day[:4]).get(day))
+    changed = save(rates)
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    NEXT_FILE.write_text(json.dumps({"after": day, "fetched_at": now, "rates": upcoming}, separators=(",", ":")) + "\n")
+    (DATA_DIR.parent / "meta.json").write_text(
+        json.dumps({"last_checked": now, "latest_bot_date": day, "source": TODAY_URL}, indent=1) + "\n")
+    print(f"BOT date: {day} ({len(rates[day])} currencies, USD mean {rates[day]['USD'][2]}). "
+          f"Next rates: {'USD mean ' + str(upcoming['USD'][2]) if upcoming else 'not posted yet'}. "
+          f"Updated dates: {changed or 'none'}")
 
 
 def cmd_backfill(args):
@@ -202,6 +246,9 @@ def cmd_backfill(args):
         start = dt.date(year, 1, 1)
         end = min(dt.date(year, 12, 31), dt.date.today())
         rates = fetch_range(opener, start, end)
+        if year == this_year:  # rows after the last posted date only repeat it; the daily run fills those
+            posted = last_posted(rates)
+            rates = {d: r for d, r in rates.items() if posted and d <= posted}
         changed = save(rates)
         print(f"{year}: {len(rates)} days fetched, {len(changed)} new/updated")
         time.sleep(2)  # be gentle with BOT's server

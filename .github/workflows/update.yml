@@ -2,8 +2,13 @@ name: Update BOT rates
 
 on:
   schedule:
-    - cron: "0 6 * * *"   # 09:00 EAT
-    - cron: "0 10 * * *"  # 13:00 EAT, catches late BOT publications
+    # GitHub starts scheduled runs late, most of all on the hour, so there are several at odd minutes
+    - cron: "23 21 * * *"  # 00:23 EAT, BOT's new date
+    - cron: "47 1 * * *"   # 04:47 EAT
+    - cron: "23 4 * * *"   # 07:23 EAT
+    - cron: "41 7 * * *"   # 10:41 EAT
+    - cron: "17 11 * * *"  # 14:17 EAT
+    - cron: "37 16 * * *"  # 19:37 EAT, BOT's next rates
   workflow_dispatch:
   push:
     branches: [main]
@@ -26,13 +31,16 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Test the rate-date rules
+        run: python -m unittest discover scraper
 
       - name: Fetch today's rates from bot.go.tz
         if: github.event_name != 'push'
@@ -58,5 +66,27 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
-      - id: deploy
+
+      # GitHub can take from a second to about a minute to list an artifact it has just stored, and
+      # deploy-pages fails if it looks too early (actions/deploy-pages#451). Wait, then try three times.
+      - name: Wait for the upload to be listed
+        run: sleep 10
+      - name: Deploy
+        id: deploy1
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Wait before the second try
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 30
+      - name: Deploy (second try)
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Wait before the last try
+        if: steps.deploy2.outcome == 'failure'
+        run: sleep 60
+      - name: Deploy (last try)
+        id: deploy3
+        if: steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v4

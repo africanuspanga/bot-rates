@@ -37,6 +37,9 @@ All rates are **TZS per 1 unit** of the foreign currency (gold per troy ounce).
   ]
 }
 ```
+In the evening BOT posts its next rates early. They appear in `latest.json` under `next`
+(`{ note, fetched_at, rates }`, otherwise `null`) and never replace the rates for `date`.
+
 `currency/USD.json` rows are `[date, buying, selling, mean]`; `history/<year>.json` maps
 `date -> { code: [buying, selling, mean] }`.
 
@@ -55,9 +58,10 @@ The site's **Widget** section builds this snippet with a live preview.
 ## How it works
 
 ```
-GitHub Actions (06:00 + 10:00 UTC)
+GitHub Actions (6 runs a day; GitHub often starts them late)
   scraper/bot_rates.py daily   -> reads today's page + last 14 days of history, validates
   data/history/<year>.json     -> raw BOT data, committed (source of truth)
+  data/next.json               -> rates BOT has posted ahead of their date
   scraper/build_api.py         -> drops one-day BOT typos, writes _site/api/*, copies web/
   deploy to GitHub Pages
 ```
@@ -68,6 +72,14 @@ python scraper/bot_rates.py daily               # update data/
 python scraper/bot_rates.py backfill --from 1999
 python scraper/build_api.py && python -m http.server -d _site 8000
 ```
+
+## Which date a rate belongs to
+
+BOT's today page always shows the current date, but in the evening it switches to the next trading
+day's rates without changing that date. BOT's archive posts the date's own rates at the same moment;
+until then it repeats the previous day. So until the archive has posted a date, the today page is that
+date's rate. After that the archive is, and a today page that differs from it is the next rate
+(`resolve()` in `scraper/bot_rates.py`, tests in `scraper/test_bot_rates.py`).
 
 ## Data quality
 

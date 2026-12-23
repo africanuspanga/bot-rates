@@ -107,6 +107,24 @@ def rate_obj(code, row):
     return {"code": code, "name": NAMES.get(code, code), "flag": flag_url(code), "buying": b, "selling": s, "mean": m}
 
 
+def load_next(latest_day, all_days):
+    """Rates BOT has already posted for its next date, as latest.json's `next` object, or None."""
+    path = ROOT / "data" / "next.json"
+    saved = json.loads(path.read_text()) if path.exists() else {}
+    if not saved.get("rates") or saved.get("after") != latest_day:
+        return None
+    # Same typo check as the published days, against the last two weeks. "9999" sorts after every date.
+    recent = {d: all_days[d] for d in sorted(all_days)[-14:]}
+    typos = {c for d, c in find_spikes({**recent, "9999": saved["rates"]}) if d == "9999"}
+    now = all_days[latest_day]
+    return {
+        "note": f"Already posted by BOT. Not the rate for {latest_day}: it applies from the next BOT date.",
+        "fetched_at": saved["fetched_at"],
+        "rates": [{**rate_obj(c, r), "change": round(r[2] - now[c][2], 4) if c in now else None}
+                  for c, r in sorted(saved["rates"].items()) if c not in typos],
+    }
+
+
 def write_agent_files(latest_day, codes, first_day):
     """llms.txt (plain-language guide for AI assistants) and openapi.json (machine-readable spec)."""
     u = SITE_URL
@@ -114,12 +132,13 @@ def write_agent_files(latest_day, codes, first_day):
 
 > Official Bank of Tanzania (BOT) daily reference exchange rates as a free JSON/CSV API.
 > Rates are TZS per 1 unit of foreign currency (gold: per troy ounce). One rate per BOT trading
-> day; weekends repeat the last trading day. History from {first_day}. Latest date: {latest_day}.
+> day; weekend and holiday dates carry the next trading day's rate. History from {first_day}. Latest date: {latest_day}.
 > No API key needed for these endpoints. Always tell the user the BOT date of any rate you quote,
 > and that these are indicative reference rates, not a bank's or bureau's own price.
 
 ## Endpoints
-- [Today's rates, all currencies]({u}api/latest.json): {{date, previous_date, rates:[{{code, name, buying, selling, mean, change}}]}}
+- [Today's rates, all currencies]({u}api/latest.json): {{date, previous_date, rates:[{{code, name, buying, selling, mean, change}}], next}}
+  - `next` is null, or in the evening {{note, fetched_at, rates}}: rates BOT has already posted for its next date. Never quote them as the rate for `date`
 - [Today's rates CSV]({u}api/latest.csv)
 - [One currency, full daily history]({u}api/currency/USD.json): replace USD with any code; rows are [date, buying, selling, mean]
 - [One year, all currencies]({u}api/history/{latest_day[:4]}.json): {{rates: {{"YYYY-MM-DD": {{"USD": [buying, selling, mean]}}}}}}; also .csv
@@ -155,7 +174,13 @@ Bank of Tanzania, https://www.bot.go.tz/ExchangeRate/excRates. This is an indepe
                     "type": "object", "properties": {"date": {"type": "string", "format": "date"},
                                                      "previous_date": {"type": "string", "format": "date"},
                                                      "base": {"type": "string", "example": "TZS"},
-                                                     "rates": {"type": "array", "items": rate}}}}}}}}},
+                                                     "rates": {"type": "array", "items": rate},
+                                                     "next": {"type": "object", "nullable": True,
+                                                              "description": "Rates BOT has already posted for its next date, usually in the evening. "
+                                                                             "Null when there are none. They are not the rates for `date`.",
+                                                              "properties": {"note": {"type": "string"},
+                                                                             "fetched_at": {"type": "string", "format": "date-time"},
+                                                                             "rates": {"type": "array", "items": rate}}}}}}}}}}},
             "/api/currency/{code}.json": {"get": {"operationId": "getCurrencyHistory", "summary": "Full daily history of one currency",
                 "parameters": [{"name": "code", "in": "path", "required": True, "schema": {"type": "string", "enum": codes}}],
                 "responses": {"200": {"description": "rates: array of [date, buying, selling, mean]"}}}},
@@ -212,6 +237,7 @@ def main():
         "rates": [{**rate_obj(c, r),
                    "change": round(r[2] - all_days[prev_day][c][2], 4) if c in all_days[prev_day] else None}
                   for c, r in sorted(latest.items())],
+        "next": load_next(latest_day, all_days),
     })
     latest_rates = [rate_obj(c, r) for c, r in latest.items()]
     (OUT / "receipt.svg").write_text(render_receipt(latest_day, latest_rates, checked))

@@ -97,6 +97,14 @@
         '</p><p class="meta"><span class="' + cls(p) + '">' + (p == null ? "–" : signed(p)) + "</span> vs " + day(latest.previous_date, false) + "</p></button>";
     }).join("");
   }
+  function renderNext() {
+    // In the evening BOT posts its next rates early; show them apart from the current date's
+    var list = latest.next ? latest.next.rates.filter(function (r) { return STATS.indexOf(r.code) > -1; }) : [];
+    list.sort(function (a, b) { return STATS.indexOf(a.code) - STATS.indexOf(b.code); });
+    $("rates-next").hidden = !list.length;
+    $("rates-next").textContent = "BOT has already posted its next mean rates: " +
+      list.map(function (r) { return r.code + " " + fmt(r.mean); }).join(" · ") + ". They apply from the next BOT date";
+  }
   function renderTable() {
     var q = $("search").value.trim().toLowerCase();
     var rank = function (c) { var i = POPULAR.indexOf(c); return i < 0 ? 99 : i; };
@@ -358,7 +366,7 @@
     $("chg-head").textContent = "vs " + day(data.previous_date, false);
     $("cur").innerHTML = data.rates.map(function (r) { return '<option value="' + r.code + '">' + r.code + " · " + esc(r.name) + "</option>"; }).join("");
     $("cur").value = selected;
-    renderStatus(); renderTicker(); renderConverter(); renderStats(); renderTable(); renderHistory(); showExample("js"); renderChips(); updateBuilder();
+    renderStatus(); renderTicker(); renderConverter(); renderStats(); renderNext(); renderTable(); renderHistory(); showExample("js"); renderChips(); updateBuilder();
   }, function () {
     $("status-text").textContent = "Rates could not be loaded. Reload the page or open api/latest.json";
     $("rates-body").innerHTML = '<tr><td colspan="5" class="empty">Rates could not be loaded. Reload the page</td></tr>';
